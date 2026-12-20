@@ -8,7 +8,10 @@ use Symfony\Contracts\HttpClient\HttpClientInterface;
 
 class StationLoader implements StationLoaderInterface
 {
-    const SOURCE_URL = 'https://www.umweltbundesamt.de/api/air_data/v2/meta/json?use=measure&lang=de';
+    const SOURCE_URL = 'https://luftdaten.umweltbundesamt.de/api/air-data/v4/meta/json';
+
+    /** v4 nennt nur Stationen, die im angefragten Zeitraum gemessen haben. */
+    const ACTIVE_PERIOD = 'P7D';
 
     const PROVIDER_IDENTIFIER = 'uba_de';
 
@@ -98,8 +101,23 @@ class StationLoader implements StationLoaderInterface
     /** @return array<int, array<int, mixed>> */
     protected function fetchStationList(): array
     {
-        $response = $this->httpClient->request('GET', self::SOURCE_URL);
+        $untilDate = new \DateTimeImmutable();
+
+        $response = $this->httpClient->request('GET', self::SOURCE_URL, [
+            'query' => [
+                'use' => 'measure',
+                'lang' => 'de',
+                'date_from' => $untilDate->sub(new \DateInterval(self::ACTIVE_PERIOD))->format('Y-m-d'),
+                'time_from' => 1,
+                'date_to' => $untilDate->format('Y-m-d'),
+                'time_to' => 24,
+            ],
+        ]);
         $data = $response->toArray();
+
+        if (!isset($data['stations']) || !is_array($data['stations'])) {
+            throw new \RuntimeException('Unexpected UBA response: missing or invalid "stations" key.');
+        }
 
         $this->ubaStationList = $data['stations'];
 
