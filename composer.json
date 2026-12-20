@@ -5,15 +5,15 @@
         "php": "^8.5",
         "ext-ctype": "*",
         "ext-iconv": "*",
-        "luft-jetzt/luft-api-bundle": "^0.11",
+        "luft-jetzt/luft-api-bundle": "^1.2",
         "luft-jetzt/luft-model": "^0.5",
-        "symfony/console": "^8.0",
-        "symfony/dotenv": "^8.0",
+        "symfony/console": "^8.2",
+        "symfony/dotenv": "^8.2",
         "symfony/flex": "^2.10",
-        "symfony/framework-bundle": "^8.0",
-        "symfony/http-client": "^8.0",
-        "symfony/runtime": "^8.0",
-        "symfony/yaml": "^8.0"
+        "symfony/framework-bundle": "^8.2",
+        "symfony/http-client": "^8.2",
+        "symfony/runtime": "^8.2",
+        "symfony/yaml": "^8.2"
     },
     "config": {
         "optimize-autoloader": true,
@@ -57,7 +57,7 @@
     "extra": {
         "symfony": {
             "allow-contrib": false,
-            "require": "^8.0"
+            "require": "8.2.*"
         }
     },
     "require-dev": {
