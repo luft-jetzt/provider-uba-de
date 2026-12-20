@@ -57,6 +57,38 @@ class StationLoaderLoadTest extends TestCase
         return new StationLoader($stationApi, $httpClient);
     }
 
+    public function testLoadRequestsStationsOfTheLastSevenDays(): void
+    {
+        $response = $this->createStub(ResponseInterface::class);
+        $response->method('toArray')->willReturn(['stations' => []]);
+
+        $httpClient = $this->createMock(HttpClientInterface::class);
+        $httpClient->expects($this->once())
+            ->method('request')
+            ->with('GET', $this->stringContains('/air-data/v4/meta/json'), $this->callback(function (array $options): bool {
+                $query = $options['query'];
+                $days = (new \DateTimeImmutable($query['date_from']))->diff(new \DateTimeImmutable($query['date_to']))->days;
+
+                return 'measure' === $query['use'] && 7 === $days && 1 === $query['time_from'] && 24 === $query['time_to'];
+            }))
+            ->willReturn($response);
+
+        (new StationLoader($this->createStub(StationApiInterface::class), $httpClient))->load();
+    }
+
+    public function testLoadFailsWithoutStationKey(): void
+    {
+        $response = $this->createStub(ResponseInterface::class);
+        $response->method('toArray')->willReturn(['request' => []]);
+
+        $httpClient = $this->createStub(HttpClientInterface::class);
+        $httpClient->method('request')->willReturn($response);
+
+        $this->expectException(\RuntimeException::class);
+
+        (new StationLoader($this->createStub(StationApiInterface::class), $httpClient))->load();
+    }
+
     public function testLoadDetectsNewStations(): void
     {
         $loader = $this->createLoader([], [
