@@ -271,4 +271,21 @@ class LuftFetchCommandTest extends TestCase
         $this->assertSame(1, $tester->getStatusCode());
         $this->assertStringContainsString('Could not fetch pollutant "co": unlesbar', $tester->getDisplay());
     }
+
+    public function testMissingStationCacheIsReportedAsFailure(): void
+    {
+        $fetcher = $this->createStub(SourceFetcherInterface::class);
+        $fetcher->method('fetch')->willReturn('{}');
+
+        $parser = $this->createStub(ParserInterface::class);
+        $parser->method('parse')->willReturn([]);
+        $parser->method('getSkippedStationValueCount')->willReturn(5);
+
+        $tester = $this->createCommandTester($fetcher, $parser);
+        $tester->execute(['pollutants' => ['no2']]);
+
+        $this->assertSame(1, $tester->getStatusCode());
+        $this->assertStringContainsString('station:cache', $tester->getDisplay());
+        $this->assertStringNotContainsString('[OK]', $tester->getDisplay());
+    }
 }
