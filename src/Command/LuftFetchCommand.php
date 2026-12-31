@@ -83,7 +83,7 @@ class LuftFetchCommand extends Command
                 $dataString = $this->sourceFetcher->fetch($pollutant, $untilDateTime, $fromDateTime);
 
                 $valueList = $this->parser->parse($dataString, $pollutant->value);
-            } catch (HttpClientException|\RuntimeException $exception) {
+            } catch (HttpClientException|\RuntimeException|\DateMalformedStringException $exception) {
                 $io->error(sprintf('Could not fetch pollutant "%s": %s', $pollutant->value, $exception->getMessage()));
 
                 $exitCode = Command::FAILURE;

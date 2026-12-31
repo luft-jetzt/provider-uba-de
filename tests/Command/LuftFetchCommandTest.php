@@ -253,4 +253,22 @@ class LuftFetchCommandTest extends TestCase
         $this->assertStringContainsString('Could not fetch pollutant "co"', $tester->getDisplay());
         $this->assertStringContainsString('Fetched 1 values for pollutant "no2"', $tester->getDisplay());
     }
+
+    public function testUnreadableDateDoesNotStopOtherPollutants(): void
+    {
+        $fetcher = $this->createStub(SourceFetcherInterface::class);
+        $fetcher->method('fetch')->willReturn('{}');
+
+        $parser = $this->createStub(ParserInterface::class);
+        $parser->method('parse')->willReturnCallback(static fn (string $response, string $pollutant): array => 'co' === $pollutant ? throw new \DateMalformedStringException('unlesbar') : [new Value()]);
+
+        $valueApi = $this->createMock(ValueApiInterface::class);
+        $valueApi->expects($this->once())->method('putValues');
+
+        $tester = $this->createCommandTester($fetcher, $parser, $valueApi);
+        $tester->execute(['pollutants' => ['co', 'no2']]);
+
+        $this->assertSame(1, $tester->getStatusCode());
+        $this->assertStringContainsString('Could not fetch pollutant "co": unlesbar', $tester->getDisplay());
+    }
 }
