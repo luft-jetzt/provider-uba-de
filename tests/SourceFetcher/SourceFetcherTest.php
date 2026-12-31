@@ -5,32 +5,29 @@ namespace App\Tests\SourceFetcher;
 use App\SourceFetcher\Query\Pollutant;
 use App\SourceFetcher\SourceFetcher;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\HttpClient\MockHttpClient;
+use Symfony\Component\HttpClient\Response\MockResponse;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
 use Symfony\Contracts\HttpClient\ResponseInterface;
 
 class SourceFetcherTest extends TestCase
 {
-    public function testFetchDefaultsToTwoHourRange(): void
+    public function testFetchDefaultsToLast48Hours(): void
     {
-        $response = $this->createMock(ResponseInterface::class);
-        $response->method('getContent')->willReturn('{"data":{}}');
+        $query = [];
+        $httpClient = new MockHttpClient(function (string $method, string $url, array $options) use (&$query): MockResponse {
+            $query = $options['query'];
 
-        $httpClient = $this->createMock(HttpClientInterface::class);
-        $httpClient->expects($this->once())
-            ->method('request')
-            ->with('GET', $this->anything(), $this->callback(function (array $options): bool {
-                $query = $options['query'];
-                $timeFrom = $query['time_from'];
-                $timeTo = $query['time_to'];
-                // The time range should span roughly 2 hours (+1 offset each)
-                return isset($query['component']) && isset($query['scope']);
-            }))
-            ->willReturn($response);
+            return new MockResponse('{"data":{}}');
+        });
 
-        $fetcher = new SourceFetcher($httpClient);
-        $result = $fetcher->fetch(Pollutant::PM10);
+        $result = (new SourceFetcher($httpClient))->fetch(Pollutant::PM10, new \DateTimeImmutable('2026-12-31 20:30:00+00:00'));
 
         $this->assertSame('{"data":{}}', $result);
+        $this->assertSame('2026-12-29', $query['date_from']);
+        $this->assertSame(22, $query['time_from']);
+        $this->assertSame('2026-12-31', $query['date_to']);
+        $this->assertSame(22, $query['time_to']);
     }
 
     public function testFetchUsesProvidedDates(): void
