@@ -2,6 +2,7 @@
 
 namespace App\SourceFetcher\Parser;
 
+use App\SourceFetcher\UbaTimeZone;
 use App\StationManager\StationManagerInterface;
 use Caldera\LuftModel\Model\Station;
 use Caldera\LuftModel\Model\Value;
@@ -38,6 +39,8 @@ class Parser implements ParserInterface
         }
 
         $valueList = [];
+        $ubaTimeZone = UbaTimeZone::get();
+        $utc = new \DateTimeZone('UTC');
 
         foreach ($response['data'] as $ubaStationId => $dataSet) {
             while ($data = array_pop($dataSet)) {
@@ -54,11 +57,14 @@ class Parser implements ParserInterface
                 /** @var Station $station */
                 $station = $this->stationManager->getStationById($ubaStationId);
 
+                // $data[3] ist das Ende der Messung, um Mitternacht als „24:00:00“ des alten Tages.
+                $dateTime = (new \DateTime($data[3], $ubaTimeZone))->setTimezone($utc);
+
                 $value = new Value();
 
                 $value
                     ->setStationCode($station->getStationCode())
-                    ->setDateTime(new \DateTime($data[3]))
+                    ->setDateTime($dateTime)
                     ->setPollutant($pollutant)
                     ->setValue($data[2]);
 

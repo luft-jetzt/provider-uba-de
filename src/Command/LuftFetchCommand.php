@@ -5,6 +5,7 @@ namespace App\Command;
 use App\SourceFetcher\Parser\ParserInterface;
 use App\SourceFetcher\Query\Pollutant;
 use App\SourceFetcher\SourceFetcherInterface;
+use App\SourceFetcher\UbaTimeZone;
 use Caldera\LuftApiBundle\Api\ValueApiInterface;
 use Caldera\LuftModel\Model\Value;
 use Symfony\Component\Console\Attribute\AsCommand;
@@ -33,8 +34,8 @@ class LuftFetchCommand extends Command
     {
         $this
             ->addArgument('pollutants', InputArgument::IS_ARRAY, 'List pollutants to fetch')
-            ->addOption('from-date-time', null, InputOption::VALUE_REQUIRED, 'Only fetch values after this date time')
-            ->addOption('until-date-time', null, InputOption::VALUE_REQUIRED, 'Only fetch values before this date time')
+            ->addOption('from-date-time', null, InputOption::VALUE_REQUIRED, 'Only fetch values after this date time (CET, UTC+1, unless a time zone is given)')
+            ->addOption('until-date-time', null, InputOption::VALUE_REQUIRED, 'Only fetch values before this date time (CET, UTC+1, unless a time zone is given)')
             ->addOption('tag', null, InputOption::VALUE_REQUIRED, 'Add a tag to fetched values')
         ;
     }
@@ -61,11 +62,11 @@ class LuftFetchCommand extends Command
             }
 
             $fromDateTime = $input->getOption('from-date-time')
-                ? new \DateTimeImmutable($input->getOption('from-date-time'))
+                ? new \DateTimeImmutable($input->getOption('from-date-time'), UbaTimeZone::get())
                 : null;
 
             $untilDateTime = $input->getOption('until-date-time')
-                ? new \DateTimeImmutable($input->getOption('until-date-time'))
+                ? new \DateTimeImmutable($input->getOption('until-date-time'), UbaTimeZone::get())
                 : null;
 
             $dataString = $this->sourceFetcher->fetch($pollutant, $untilDateTime, $fromDateTime);
@@ -91,7 +92,7 @@ class LuftFetchCommand extends Command
             if ($output->isVerbose()) {
                 $io->table([
                     'Station Code',
-                    'Date Time',
+                    'Date Time (UTC)',
                     'Value',
                     'Tag',
                 ], array_map(function (Value $value): array {

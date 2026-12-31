@@ -104,7 +104,7 @@ class LuftFetchCommandTest extends TestCase
             ->with(
                 Pollutant::NO2,
                 $this->isNull(),
-                $this->callback(fn (\DateTimeImmutable $dt) => $dt->format('Y-m-d') === '2024-01-15'),
+                $this->callback(fn (\DateTimeImmutable $dt) => $dt->format('Y-m-d H:i P') === '2024-01-15 00:00 +01:00'),
             )
             ->willReturn('{"data":{}}');
 
