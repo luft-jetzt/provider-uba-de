@@ -15,6 +15,9 @@ use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Style\SymfonyStyle;
+use Symfony\Contracts\HttpClient\Exception\ExceptionInterface as HttpClientException;
+use Symfony\Contracts\HttpClient\Exception\HttpExceptionInterface;
+use Symfony\Contracts\HttpClient\Exception\TransportExceptionInterface;
 
 #[AsCommand(
     name: 'luft:fetch',
@@ -22,6 +25,9 @@ use Symfony\Component\Console\Style\SymfonyStyle;
 )]
 class LuftFetchCommand extends Command
 {
+    /** Werte je Anfrage an luft.jetzt: hält Laufzeit und Speicher der Gegenseite klein, ein Fehler trifft nur einen Stapel. */
+    public const int BATCH_SIZE = 1000;
+
     public function __construct(
         private readonly SourceFetcherInterface $sourceFetcher,
         private readonly ParserInterface $parser,
@@ -52,11 +58,15 @@ class LuftFetchCommand extends Command
             return Command::FAILURE;
         }
 
+        $exitCode = Command::SUCCESS;
+
         foreach ($pollutantList as $pollutantIdentifier) {
             $pollutant = Pollutant::tryFrom(strtolower($pollutantIdentifier));
 
             if (!$pollutant) {
                 $io->error(sprintf('Unknown pollutant "%s". Valid values: %s', $pollutantIdentifier, implode(', ', array_column(Pollutant::cases(), 'value'))));
+
+                $exitCode = Command::FAILURE;
 
                 continue;
             }
@@ -69,9 +79,17 @@ class LuftFetchCommand extends Command
                 ? new \DateTimeImmutable($input->getOption('until-date-time'), UbaTimeZone::get())
                 : null;
 
-            $dataString = $this->sourceFetcher->fetch($pollutant, $untilDateTime, $fromDateTime);
+            try {
+                $dataString = $this->sourceFetcher->fetch($pollutant, $untilDateTime, $fromDateTime);
 
-            $valueList = $this->parser->parse($dataString, $pollutant->value);
+                $valueList = $this->parser->parse($dataString, $pollutant->value);
+            } catch (HttpClientException|\RuntimeException $exception) {
+                $io->error(sprintf('Could not fetch pollutant "%s": %s', $pollutant->value, $exception->getMessage()));
+
+                $exitCode = Command::FAILURE;
+
+                continue;
+            }
 
             $skippedCount = $this->parser->getSkippedStationValueCount();
 
@@ -86,8 +104,6 @@ class LuftFetchCommand extends Command
                     $value->setTag($tag);
                 }
             }
-
-            $this->valueApi->putValues($valueList);
 
             if ($output->isVerbose()) {
                 $io->table([
@@ -106,9 +122,41 @@ class LuftFetchCommand extends Command
                 );
             }
 
-            $io->success(sprintf('Fetched %d values for pollutant "%s"', count($valueList), $pollutant->value));
+            $sentCount = 0;
+            $batchList = array_chunk($valueList, self::BATCH_SIZE);
+
+            foreach ($batchList as $index => $batch) {
+                try {
+                    $this->valueApi->putValues($batch);
+
+                    $sentCount += count($batch);
+                } catch (HttpClientException $exception) {
+                    $io->error(sprintf('Batch %d of %d (%d values) for pollutant "%s" failed: %s', $index + 1, count($batchList), count($batch), $pollutant->value, $exception->getMessage()));
+
+                    $exitCode = Command::FAILURE;
+
+                    if ($this->isPermanent($exception)) {
+                        $io->error('Aborting: luft.jetzt is unreachable or rejects the token, further requests would fail as well.');
+
+                        return $exitCode;
+                    }
+                }
+            }
+
+            if ($sentCount < count($valueList)) {
+                $io->warning(sprintf('Sent only %d of %d fetched values for pollutant "%s"', $sentCount, count($valueList), $pollutant->value));
+            } else {
+                $io->success(sprintf('Fetched %d values for pollutant "%s"', count($valueList), $pollutant->value));
+            }
         }
 
-        return Command::SUCCESS;
+        return $exitCode;
+    }
+
+    /** Bei Verbindungsfehlern und abgelehntem Token wären alle weiteren Stapel ebenso vergeblich. */
+    private function isPermanent(HttpClientException $exception): bool
+    {
+        return $exception instanceof TransportExceptionInterface
+            || ($exception instanceof HttpExceptionInterface && in_array($exception->getResponse()->getStatusCode(), [401, 403], true));
     }
 }

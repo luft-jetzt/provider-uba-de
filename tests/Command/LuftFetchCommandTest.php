@@ -10,7 +10,11 @@ use Caldera\LuftApiBundle\Api\ValueApiInterface;
 use Caldera\LuftModel\Model\Value;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Console\Application;
+use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Tester\CommandTester;
+use Symfony\Component\HttpClient\Exception\TransportException;
+use Symfony\Component\HttpClient\MockHttpClient;
+use Symfony\Component\HttpClient\Response\MockResponse;
 
 class LuftFetchCommandTest extends TestCase
 {
@@ -45,6 +49,7 @@ class LuftFetchCommandTest extends TestCase
         $tester = $this->createCommandTester();
         $tester->execute(['pollutants' => ['invalid']]);
 
+        $this->assertSame(1, $tester->getStatusCode());
         $this->assertStringContainsString('Unknown pollutant "invalid"', $tester->getDisplay());
     }
 
@@ -63,9 +68,7 @@ class LuftFetchCommandTest extends TestCase
             ->willReturn([]);
 
         $valueApi = $this->createMock(ValueApiInterface::class);
-        $valueApi->expects($this->once())
-            ->method('putValues')
-            ->with([]);
+        $valueApi->expects($this->never())->method('putValues');
 
         $tester = $this->createCommandTester($fetcher, $parser, $valueApi);
         $tester->execute(['pollutants' => ['pm10']]);
@@ -145,7 +148,7 @@ class LuftFetchCommandTest extends TestCase
             ->willReturn('{"data":{}}');
 
         $parser = $this->createMock(ParserInterface::class);
-        $parser->method('parse')->willReturn([]);
+        $parser->method('parse')->willReturn([new Value()]);
 
         $valueApi = $this->createMock(ValueApiInterface::class);
         $valueApi->expects($this->exactly(2))->method('putValues');
@@ -154,5 +157,100 @@ class LuftFetchCommandTest extends TestCase
         $tester->execute(['pollutants' => ['pm10', 'no2']]);
 
         $this->assertSame(0, $tester->getStatusCode());
+    }
+
+    /** @param list<string> $pollutants */
+    private function runWithValues(int $valueCount, ValueApiInterface $valueApi, array $pollutants = ['no2']): CommandTester
+    {
+        $fetcher = $this->createStub(SourceFetcherInterface::class);
+        $fetcher->method('fetch')->willReturn('{}');
+
+        $parser = $this->createStub(ParserInterface::class);
+        $parser->method('parse')->willReturn(array_map(static fn (): Value => new Value(), array_fill(0, $valueCount, null)));
+
+        $tester = $this->createCommandTester($fetcher, $parser, $valueApi);
+        $tester->execute(['pollutants' => $pollutants], ['verbosity' => OutputInterface::VERBOSITY_NORMAL]);
+
+        return $tester;
+    }
+
+    /** @param list<int> $statusCodes */
+    private function createHttpValueApi(array $statusCodes, int &$requestCount): ValueApiInterface
+    {
+        $httpClient = new MockHttpClient(array_map(static fn (int $statusCode): MockResponse => new MockResponse('', ['http_code' => $statusCode]), $statusCodes), 'https://example.org');
+
+        $valueApi = $this->createStub(ValueApiInterface::class);
+        $valueApi->method('putValues')->willReturnCallback(function () use ($httpClient, &$requestCount): void {
+            ++$requestCount;
+            // Wie im Bundle: Die Antwort wird nicht gelesen, Fehler meldet erst ihr Abbau.
+            $httpClient->request('PUT', '/api/value');
+        });
+
+        return $valueApi;
+    }
+
+    public function testValuesAreSentInBatches(): void
+    {
+        $sizes = [];
+        $valueApi = $this->createStub(ValueApiInterface::class);
+        $valueApi->method('putValues')->willReturnCallback(function (array $values) use (&$sizes): void {
+            $sizes[] = count($values);
+        });
+
+        $tester = $this->runWithValues(2 * LuftFetchCommand::BATCH_SIZE + 1, $valueApi);
+
+        $this->assertSame([LuftFetchCommand::BATCH_SIZE, LuftFetchCommand::BATCH_SIZE, 1], $sizes);
+        $this->assertSame(0, $tester->getStatusCode());
+    }
+
+    public function testFailedBatchIsReportedAndOthersAreStillSent(): void
+    {
+        $requestCount = 0;
+        $tester = $this->runWithValues(2 * LuftFetchCommand::BATCH_SIZE + 1, $this->createHttpValueApi([200, 500, 200], $requestCount));
+
+        $this->assertSame(3, $requestCount);
+        $this->assertSame(1, $tester->getStatusCode());
+        $this->assertStringContainsString('Batch 2 of 3 (1000 values)', $tester->getDisplay());
+        $this->assertStringContainsString('Sent only 1001 of 2001', $tester->getDisplay());
+        $this->assertStringNotContainsString('[OK]', $tester->getDisplay());
+    }
+
+    public function testRejectedTokenAbortsRun(): void
+    {
+        $requestCount = 0;
+        $tester = $this->runWithValues(2 * LuftFetchCommand::BATCH_SIZE + 1, $this->createHttpValueApi([403], $requestCount), ['no2', 'o3']);
+
+        $this->assertSame(1, $requestCount);
+        $this->assertSame(1, $tester->getStatusCode());
+        $this->assertStringContainsString('Aborting', $tester->getDisplay());
+    }
+
+    public function testConnectionErrorAbortsRun(): void
+    {
+        $valueApi = $this->createMock(ValueApiInterface::class);
+        $valueApi->expects($this->once())->method('putValues')->willThrowException(new TransportException('timeout'));
+
+        $tester = $this->runWithValues(LuftFetchCommand::BATCH_SIZE + 1, $valueApi, ['no2', 'o3']);
+
+        $this->assertSame(1, $tester->getStatusCode());
+    }
+
+    public function testFetchErrorDoesNotStopOtherPollutants(): void
+    {
+        $fetcher = $this->createStub(SourceFetcherInterface::class);
+        $fetcher->method('fetch')->willReturnCallback(static fn (Pollutant $pollutant): string => Pollutant::CO === $pollutant ? throw new TransportException('timeout') : '{}');
+
+        $parser = $this->createStub(ParserInterface::class);
+        $parser->method('parse')->willReturn([new Value()]);
+
+        $valueApi = $this->createMock(ValueApiInterface::class);
+        $valueApi->expects($this->once())->method('putValues');
+
+        $tester = $this->createCommandTester($fetcher, $parser, $valueApi);
+        $tester->execute(['pollutants' => ['co', 'no2']]);
+
+        $this->assertSame(1, $tester->getStatusCode());
+        $this->assertStringContainsString('Could not fetch pollutant "co"', $tester->getDisplay());
+        $this->assertStringContainsString('Fetched 1 values for pollutant "no2"', $tester->getDisplay());
     }
 }
