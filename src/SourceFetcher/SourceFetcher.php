@@ -11,6 +11,12 @@ class SourceFetcher implements SourceFetcherInterface
 {
     private const API_URL = 'https://luftdaten.umweltbundesamt.de/api/air-data/v4/measures/json';
 
+    /**
+     * Das UBA hängt zeitweise rund einen Tag hinterher. Der Zeitraum muss deutlich länger sein als dieser Rückstand,
+     * sonst gehen Werte verloren. luft.jetzt muss dafür schon gespeicherte Werte überspringen.
+     */
+    private const string DEFAULT_PERIOD = 'PT48H';
+
     public function __construct(
         private readonly HttpClientInterface $httpClient,
     ) {
@@ -23,7 +29,7 @@ class SourceFetcher implements SourceFetcherInterface
         }
 
         if (!$fromDateTime) {
-            $fromDateTime = $untilDateTime->sub(new \DateInterval('PT2H'));
+            $fromDateTime = $untilDateTime->sub(new \DateInterval(self::DEFAULT_PERIOD));
         }
 
         $query = new Query($pollutant, $untilDateTime, $fromDateTime);

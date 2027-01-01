@@ -5,6 +5,7 @@ namespace App\Command;
 use App\SourceFetcher\Parser\ParserInterface;
 use App\SourceFetcher\Query\Pollutant;
 use App\SourceFetcher\SourceFetcherInterface;
+use App\SourceFetcher\UbaTimeZone;
 use Caldera\LuftApiBundle\Api\ValueApiInterface;
 use Caldera\LuftModel\Model\Value;
 use Symfony\Component\Console\Attribute\AsCommand;
@@ -14,6 +15,9 @@ use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Style\SymfonyStyle;
+use Symfony\Contracts\HttpClient\Exception\ExceptionInterface as HttpClientException;
+use Symfony\Contracts\HttpClient\Exception\HttpExceptionInterface;
+use Symfony\Contracts\HttpClient\Exception\TransportExceptionInterface;
 
 #[AsCommand(
     name: 'luft:fetch',
@@ -21,6 +25,9 @@ use Symfony\Component\Console\Style\SymfonyStyle;
 )]
 class LuftFetchCommand extends Command
 {
+    /** Werte je Anfrage an luft.jetzt: hält Laufzeit und Speicher der Gegenseite klein, ein Fehler trifft nur einen Stapel. */
+    public const int BATCH_SIZE = 1000;
+
     public function __construct(
         private readonly SourceFetcherInterface $sourceFetcher,
         private readonly ParserInterface $parser,
@@ -33,8 +40,8 @@ class LuftFetchCommand extends Command
     {
         $this
             ->addArgument('pollutants', InputArgument::IS_ARRAY, 'List pollutants to fetch')
-            ->addOption('from-date-time', null, InputOption::VALUE_REQUIRED, 'Only fetch values after this date time')
-            ->addOption('until-date-time', null, InputOption::VALUE_REQUIRED, 'Only fetch values before this date time')
+            ->addOption('from-date-time', null, InputOption::VALUE_REQUIRED, 'Only fetch values after this date time (CET, UTC+1, unless a time zone is given)')
+            ->addOption('until-date-time', null, InputOption::VALUE_REQUIRED, 'Only fetch values before this date time (CET, UTC+1, unless a time zone is given)')
             ->addOption('tag', null, InputOption::VALUE_REQUIRED, 'Add a tag to fetched values')
         ;
     }
@@ -51,31 +58,47 @@ class LuftFetchCommand extends Command
             return Command::FAILURE;
         }
 
+        $exitCode = Command::SUCCESS;
+
         foreach ($pollutantList as $pollutantIdentifier) {
             $pollutant = Pollutant::tryFrom(strtolower($pollutantIdentifier));
 
             if (!$pollutant) {
                 $io->error(sprintf('Unknown pollutant "%s". Valid values: %s', $pollutantIdentifier, implode(', ', array_column(Pollutant::cases(), 'value'))));
 
+                $exitCode = Command::FAILURE;
+
                 continue;
             }
 
             $fromDateTime = $input->getOption('from-date-time')
-                ? new \DateTimeImmutable($input->getOption('from-date-time'))
+                ? new \DateTimeImmutable($input->getOption('from-date-time'), UbaTimeZone::get())
                 : null;
 
             $untilDateTime = $input->getOption('until-date-time')
-                ? new \DateTimeImmutable($input->getOption('until-date-time'))
+                ? new \DateTimeImmutable($input->getOption('until-date-time'), UbaTimeZone::get())
                 : null;
 
-            $dataString = $this->sourceFetcher->fetch($pollutant, $untilDateTime, $fromDateTime);
+            try {
+                $dataString = $this->sourceFetcher->fetch($pollutant, $untilDateTime, $fromDateTime);
 
-            $valueList = $this->parser->parse($dataString, $pollutant->value);
+                $valueList = $this->parser->parse($dataString, $pollutant->value);
+            } catch (HttpClientException|\RuntimeException|\DateMalformedStringException $exception) {
+                $io->error(sprintf('Could not fetch pollutant "%s": %s', $pollutant->value, $exception->getMessage()));
+
+                $exitCode = Command::FAILURE;
+
+                continue;
+            }
 
             $skippedCount = $this->parser->getSkippedStationValueCount();
 
             if ($skippedCount > 0 && count($valueList) === 0) {
                 $io->warning(sprintf('All %d fetched value(s) for pollutant "%s" were dropped because their stations are not in the cache. Run "station:cache" (the cache has a 1h TTL).', $skippedCount, $pollutant->value));
+
+                $exitCode = Command::FAILURE;
+
+                continue;
             } elseif ($skippedCount > 0) {
                 $io->note(sprintf('Skipped %d value(s) for pollutant "%s" because their stations are not in the cache.', $skippedCount, $pollutant->value));
             }
@@ -86,12 +109,10 @@ class LuftFetchCommand extends Command
                 }
             }
 
-            $this->valueApi->putValues($valueList);
-
             if ($output->isVerbose()) {
                 $io->table([
                     'Station Code',
-                    'Date Time',
+                    'Date Time (UTC)',
                     'Value',
                     'Tag',
                 ], array_map(function (Value $value): array {
@@ -105,9 +126,41 @@ class LuftFetchCommand extends Command
                 );
             }
 
-            $io->success(sprintf('Fetched %d values for pollutant "%s"', count($valueList), $pollutant->value));
+            $sentCount = 0;
+            $batchList = array_chunk($valueList, self::BATCH_SIZE);
+
+            foreach ($batchList as $index => $batch) {
+                try {
+                    $this->valueApi->putValues($batch);
+
+                    $sentCount += count($batch);
+                } catch (HttpClientException $exception) {
+                    $io->error(sprintf('Batch %d of %d (%d values) for pollutant "%s" failed: %s', $index + 1, count($batchList), count($batch), $pollutant->value, $exception->getMessage()));
+
+                    $exitCode = Command::FAILURE;
+
+                    if ($this->isPermanent($exception)) {
+                        $io->error('Aborting: luft.jetzt is unreachable or rejects the token, further requests would fail as well.');
+
+                        return $exitCode;
+                    }
+                }
+            }
+
+            if ($sentCount < count($valueList)) {
+                $io->warning(sprintf('Sent only %d of %d fetched values for pollutant "%s"', $sentCount, count($valueList), $pollutant->value));
+            } else {
+                $io->success(sprintf('Fetched %d values for pollutant "%s"', count($valueList), $pollutant->value));
+            }
         }
 
-        return Command::SUCCESS;
+        return $exitCode;
+    }
+
+    /** Bei Verbindungsfehlern und abgelehntem Token wären alle weiteren Stapel ebenso vergeblich. */
+    private function isPermanent(HttpClientException $exception): bool
+    {
+        return $exception instanceof TransportExceptionInterface
+            || ($exception instanceof HttpExceptionInterface && in_array($exception->getResponse()->getStatusCode(), [401, 403], true));
     }
 }
